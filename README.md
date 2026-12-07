@@ -1,2 +1,179 @@
 # studyorbit-proxy
-The StudyOrbit link served from your own domain: an edge mirror with a same-origin Wisp relay.
+
+The **StudyOrbit** link, served from your own domain.
+
+`https://s3.amazonaws.com/studyorbit/index.svg` is an SVG wrapper: inside a
+`<foreignObject>` it holds an HTML document with a full-viewport iframe pointed
+at `./index.html`. That HTML is a StudyLeaf-branded shell around a bundled
+browser — a service worker proxy with its own engines, a relay socket, and a
+settings panel behind the worksheet title. The whole thing is five files plus
+a few engine bundles sitting in a public S3 bucket.
+
+This repository puts the same thing on a hostname you control. Every path is
+fetched from the bucket and returned from here, so the app's own relative URLs
+(`./assets/...`, `/m/...`, `/sync/`) keep pointing at the same deployment. It
+also answers **`/sync/` with a Wisp relay of its own**, because the app asks
+for one there — and on a filtered network the relays it shipped with are
+exactly what cannot be reached.
+
+Nothing from the app is copied into this repository. The proxy forwards bytes.
+
+```
+you ──▶ https://study.example.com/
+         │
+         ├─ /index.html, /assets/*, /m/*, *.js, *.wasm ──▶ Cloudflare ──▶ s3.amazonaws.com/studyorbit/*
+         │                                                (headers only; body untouched)
+         ├─ /sync/  (WebSocket)                          ──▶ Cloudflare ──▶ a public Wisp relay
+         └─ /__orbit                                     health of the mirror
+```
+
+## Quick start
+
+```sh
+npm run dev          # http://127.0.0.1:8787, no dependencies
+npm test             # path mapping, header hygiene, fallback, relay injection
+```
+
+`HOST=0.0.0.0 PORT=3001 npm run dev` exposes it on the network. The relay is
+Workers-only, so locally the page keeps the relays it shipped with.
+
+## Deploy
+
+### Cloudflare (recommended: this is the one with the relay)
+
+```sh
+npx wrangler login
+npx wrangler deploy
+```
+
+The Worker comes up on its `workers.dev` hostname, HTTPS, service workers and
+WebSockets included. For your own name, add a `routes` entry to
+`wrangler.jsonc`:
+
+```jsonc
+"routes": [{ "pattern": "study.example.com", "custom_domain": true }]
+```
+
+or attach it under **Workers → your Worker → Settings → Domains & Routes**.
+DNS for the zone must be in the same Cloudflare account.
+
+### Vercel
+
+Import the repository, or run `vercel --prod`. There is no build step and no
+dependency to install: `middleware.js` is the whole deployment, and Vercel
+serves `public/robots.txt` beside it.
+
+Vercel middleware cannot accept a WebSocket upgrade, so **there is no relay
+there**: the injected line is skipped and the page keeps the relays it shipped
+with. If you need the relay, deploy the Worker (Cloudflare) and point the app's
+**Settings → Server → Custom server** at `wss://<worker-host>/sync/`.
+
+## How the app is put together
+
+Worth knowing before changing anything:
+
+| Piece | What it does |
+| --- | --- |
+| `index.svg` | The link. An SVG document wrapping an iframe to `./index.html`. |
+| `index.html` | The shell: title, favicon, an analytics script, an ad pop-under, and `window.__rku` / `window.__rka` — the relay list and API hosts, XOR-obfuscated. |
+| `assets/BjNmFlLG-*.js` | Boots React and lazily imports the UI. |
+| `assets/BllPNuQ4-*.js` | The app: tabs, bookmarks, cloak presets, settings. |
+| `367b8beb34.js`, `*` engine bundles, `*.wasm` | The proxy engines the service worker loads. |
+| `76aab2ef72.js` | The service worker, registered with scope `/` (it is `/studyorbit/` upstream). |
+
+It expects to be served from an origin root: the prefix for proxied pages is
+`ze + "m/"` where `ze` is the document's directory, and the relay it looks for
+is `wss://<origin>/sync/`. That is why this mirror serves it at `/` rather than
+under a path.
+
+## Configuration
+
+Everything has a default, so an empty deployment still works.
+
+| Variable | Default | Where | What it does |
+| --- | --- | --- | --- |
+| `UPSTREAM` | `https://s3.amazonaws.com/studyorbit/` | Worker var / Vercel env | Directory to mirror. Must end in `/`. |
+| `WISP_UPSTREAM` | `https://anura.pro/` | Worker var | Relay endpoint `/sync` and `/wisp` forward to. |
+| `INJECT_RELAY` | `on` | Worker var | `off` leaves the page's own relay list untouched. |
+| `ALLOW_ORIGIN` | *(unset)* | Worker var | Extra origins allowed to use the relay, comma separated or `*`. For local development. |
+
+The relay only accepts the site's own origin, or a sibling host on the same
+registrable domain — otherwise it would be an open tunnel for any page on the
+internet. Keep it that way.
+
+## What it changes, and what it does not
+
+Forwarded: `accept`, `accept-language`, `if-none-match`, `if-modified-since`,
+`range`. Everything else a visitor's browser sends — cookies, authorization,
+referer, origin — stops at the proxy. The bucket is public; none of it is ours
+to hand over.
+
+Removed from responses: hop-by-hop headers, `content-encoding` and
+`content-length` (the runtime has already decoded the body, so passing the
+encoded sizes on would make a browser decode twice), `set-cookie` (a cookie
+from that bucket would be issued to the wrong origin), S3's request IDs, and
+`Server`. Redirects that point back into the bucket are rewritten to this
+origin. `x-robots-tag: noindex` is added, and `robots.txt` disallows the whole
+mirror.
+
+Added to the HTML, and only when this deployment serves a relay: one `<script>`
+that puts `wss://<this host>/sync/` at the front of `window.__rku`, keeping the
+shipped relays behind it as fallbacks. Set `INJECT_RELAY=off` to keep the HTML
+byte-for-byte upstream's.
+
+A navigation to a path the app does not have is answered with `index.html`
+(marked `x-orbit-fallback`) instead of the bucket's XML error. A missing script
+or stylesheet still fails as a missing file — the fallback only applies to
+requests that ask for `text/html`.
+
+`/__orbit` reports whether the upstream is reachable:
+
+```json
+{
+  "name": "studyorbit-proxy",
+  "ok": true,
+  "upstream": "https://s3.amazonaws.com/studyorbit/",
+  "upstreamStatus": 200,
+  "latencyMs": 41,
+  "relay": "/sync/",
+  "injectRelay": true,
+  "checkedAt": "2026-12-07T23:40:00.000Z"
+}
+```
+
+## Limits worth saying out loud
+
+- **Not my app, not affiliated.** The page, the engines and the relay protocol
+  belong to whoever publishes the bucket. This repository only moves their
+  bytes and adds one line of configuration. If they change or remove the
+  bucket, the mirror follows it — check `/__orbit`.
+- **The app's service worker takes over the whole origin.** It is registered
+  with scope `/` and routes `/m/...`. Put this on its own hostname, not in a
+  subdirectory of a site with other content.
+- **A mirror is a new origin.** Cookies, `localStorage` and logins from the
+  real StudyLeaf site do not come with it, and nothing is forwarded to S3.
+- **The app's own API hosts and analytics are third-party** (`rook.best`,
+  `scholarloom.org`, Google). They are untouched and are contacted directly by
+  the browser. Ads and pop-unders from the upstream page are left alone too.
+- **No WebSocket relay on Vercel.** Middleware cannot upgrade a connection.
+- **A proxy is not a security boundary.** It changes where the bytes come from,
+  not what they can read once they run.
+
+## Layout
+
+```
+studyorbit-proxy/
+├── src/proxy.js       mirror: path mapping, header hygiene, fallback, relay line, health
+├── src/relay.js       Wisp relay for /sync and /wisp
+├── src/worker.js      Cloudflare entry
+├── src/dev.js         local Node entry, same handler
+├── middleware.js      Vercel Routing Middleware entry
+├── public/robots.txt  the only static file
+├── wrangler.jsonc     Worker config, vars, optional custom domain
+└── test/proxy.test.js node:test, no network
+```
+
+## License
+
+GPL-3.0-or-later, matching the relay this was built alongside. `LICENSE` holds
+the notice; the full text is at <https://www.gnu.org/licenses/gpl-3.0.txt>.
