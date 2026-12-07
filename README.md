@@ -95,18 +95,27 @@ Everything has a default, so an empty deployment still works.
 | `UPSTREAM` | `https://s3.amazonaws.com/studyorbit/` | Worker var / Vercel env | Directory to mirror. Must end in `/`. |
 | `WISP_UPSTREAM` | `https://anura.pro/` | Worker var | Relay endpoint `/sync` and `/wisp` forward to. |
 | `INJECT_RELAY` | `on` | Worker var | `off` leaves the page's own relay list untouched. |
-| `ALLOW_ORIGIN` | *(unset)* | Worker var | Extra origins allowed to use the relay, comma separated or `*`. For local development. |
+| `ALLOW_ORIGIN` | *(unset)* | Worker var | Extra origins allowed to use the relay (each must still send `Origin`), comma separated or `*`. For local development. |
 
-The relay only accepts the site's own origin, or a sibling host on the same
-registrable domain — otherwise it would be an open tunnel for any page on the
-internet. Keep it that way.
+The relay only accepts **this exact origin**, matching the `Origin` a browser
+sends with a WebSocket handshake, plus anything named in `ALLOW_ORIGIN`. It
+refuses a handshake with no `Origin` at all, and it does not treat a shared
+host suffix (`*.workers.dev`, `*.pages.dev`, `*.vercel.app`) as a sibling —
+otherwise the endpoint is a bandwidth relay for any script that can reach the
+host. Keep it that way.
 
 ## What it changes, and what it does not
 
-Forwarded: `accept`, `accept-language`, `if-none-match`, `if-modified-since`,
-`range`. Everything else a visitor's browser sends — cookies, authorization,
-referer, origin — stops at the proxy. The bucket is public; none of it is ours
-to hand over.
+Forwarded: `accept`, `accept-language`, `if-none-match`, `if-modified-since`.
+Everything else a visitor's browser sends — cookies, authorization, referer,
+origin — stops at the proxy. The bucket is public; none of it is ours to hand
+over.
+
+`Range` is not forwarded and `Accept-Ranges` is removed, so a mirror answers
+in full. S3 stores these files gzip-encoded, and the runtime decodes the
+compressed prefix before the proxy can see it; serving that as `206` would be
+the wrong bytes with a header claiming otherwise. Partial content is therefore
+not offered here.
 
 Removed from responses: hop-by-hop headers, `content-encoding` and
 `content-length` (the runtime has already decoded the body, so passing the
@@ -156,6 +165,11 @@ requests that ask for `text/html`.
   `scholarloom.org`, Google). They are untouched and are contacted directly by
   the browser. Ads and pop-unders from the upstream page are left alone too.
 - **No WebSocket relay on Vercel.** Middleware cannot upgrade a connection.
+- **The Cloudflare path is the verified one.** It has been run against the real
+  bucket in local `workerd`, including the relay, and bundled with
+  `wrangler deploy --dry-run`. The Vercel entry is the documented Routing
+  Middleware contract exercised by importing `middleware.js` directly, but it
+  has not been deployed to Vercel here.
 - **A proxy is not a security boundary.** It changes where the bytes come from,
   not what they can read once they run.
 
@@ -170,7 +184,8 @@ studyorbit-proxy/
 ├── middleware.js      Vercel Routing Middleware entry
 ├── public/robots.txt  the only static file
 ├── wrangler.jsonc     Worker config, vars, optional custom domain
-└── test/proxy.test.js node:test, no network
+├── test/proxy.test.js node:test, no network
+└── test/relay.test.js relay origin policy and path matcher
 ```
 
 ## License

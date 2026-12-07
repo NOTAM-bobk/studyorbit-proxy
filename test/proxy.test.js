@@ -124,7 +124,9 @@ test('forwards only the headers a static origin needs', async () => {
 
   const sent = new Headers(calls[0].init.headers);
   assert.equal(sent.get('accept'), '*/*');
-  assert.equal(sent.get('range'), 'bytes=0-10');
+  // S3 stores these gzip-encoded, and the runtime decodes the compressed
+  // prefix before the proxy sees it: a partial response would be wrong bytes.
+  assert.equal(sent.get('range'), null);
   assert.equal(sent.get('cookie'), null);
   assert.equal(sent.get('authorization'), null);
   assert.equal(sent.get('referer'), null);
@@ -137,6 +139,51 @@ test('answers HEAD without a body even if upstream sends one', async () => {
 
   assert.equal(response.status, 200);
   assert.equal(response.body, null);
+});
+
+test('ignores Range and stops advertising it, rather than serving a decoded slice', async () => {
+  stub(
+    () =>
+      new Response('the whole file', {
+        headers: {
+          'content-type': 'text/css',
+          'accept-ranges': 'bytes',
+          'content-encoding': 'gzip',
+        },
+      }),
+  );
+
+  const response = await handle(
+    mirror('/assets/a.css', { headers: { range: 'bytes=0-9' } }),
+    {},
+    {},
+  );
+
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('accept-ranges'), null);
+  assert.equal(await response.text(), 'the whole file');
+});
+
+test('passes a conditional request through and keeps a 304 empty', async () => {
+  stub(
+    () =>
+      new Response(null, {
+        status: 304,
+        headers: { etag: '"abc"', 'content-encoding': 'gzip' },
+      }),
+  );
+
+  const response = await handle(
+    mirror('/assets/a.js', { headers: { 'if-none-match': '"abc"' } }),
+    {},
+    {},
+  );
+
+  assert.equal(response.status, 304);
+  assert.equal(response.headers.get('etag'), '"abc"');
+  assert.equal(response.headers.get('content-encoding'), null);
+  assert.equal(response.body, null);
+  assert.equal(new Headers(calls[0].init.headers).get('if-none-match'), '"abc"');
 });
 
 test('refuses methods the mirror cannot answer', async () => {
