@@ -1,0 +1,19 @@
+{
+  "name": "studyorbit-proxy",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "A mirror of the StudyOrbit launcher, served from your own domain, with a same-origin Wisp relay.",
+  "license": "GPL-3.0-or-later",
+  "engines": {
+    "node": ">=20.19"
+  },
+  "scripts": {
+    "dev": "node src/dev.js",
+    "start": "node src/dev.js",
+    "test": "node --test",
+    "dev:worker": "npx --yes wrangler@4.171.1 dev",
+    "deploy": "npx --yes wrangler@4.171.1 deploy",
+    "check:worker": "npx --yes wrangler@4.171.1 deploy --dry-run --outdir .wrangler/dry-run"
+  }
+}

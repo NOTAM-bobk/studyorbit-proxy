@@ -1,0 +1,35 @@
+{
+  "$schema": "https://unpkg.com/wrangler/config-schema.json",
+  "name": "studyorbit-proxy",
+  "main": "src/worker.js",
+  // Today's date. Bump it deliberately, not casually: it changes runtime
+  // behaviour under the Worker.
+  "compatibility_date": "2026-12-07",
+  "upload_source_maps": true,
+
+  // The only static file. Everything else is answered by the Worker.
+  "assets": {
+    "directory": "./public"
+  },
+
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
+
+  // Plain configuration, not secrets. Both have a default in the code, so a
+  // missing variable is not an outage.
+  "vars": {
+    // Where the app is read from. Change it to mirror a different copy.
+    "UPSTREAM": "https://s3.amazonaws.com/studyorbit/",
+    // What /sync and /wisp forward to.
+    "WISP_UPSTREAM": "https://anura.pro/",
+    // Set to "off" to leave the page's own relay list untouched.
+    "INJECT_RELAY": "on"
+  }
+
+  // A custom domain, once DNS for the zone is in this account:
+  // "routes": [{ "pattern": "study.example.com", "custom_domain": true }]
+}

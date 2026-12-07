@@ -1,0 +1,4 @@
+# A mirror of a third-party site. Nothing here should be indexed as if it were
+# that site; the canonical copy is linked from /__orbit.
+User-agent: *
+Disallow: /
