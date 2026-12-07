@@ -41,7 +41,7 @@ test('maps paths onto the upstream directory', () => {
 
 test('refuses paths that would leave the upstream directory', () => {
   assert.equal(upstreamFor('/../../elsewhere', ''), null);
-  assert.equal(upstreamFor(String.raw`/\evil.example/x`, ''), null);
+  assert.equal(upstreamFor(String.raw`/\\evil.example/x`, ''), null);
   assert.equal(upstreamFor('/x/../../../y', ''), null);
 
   // An encoded traversal is a literal key for a public bucket, not a way out.
@@ -237,7 +237,12 @@ test('points the page at the relay this deployment serves', async () => {
     await handle(mirror('/index.html'), {}, { relayPath: '/sync/' })
   ).text();
 
-  assert.match(body, /wss:\/\/mirror\.test\/sync\//);
+  // Built from the page's own location, so a proxy in front of the Worker
+  // cannot make it dial a private host or a ws:// URL on an https:// page.
+  assert.match(body, /location\.host/);
+  assert.match(body, /location\.protocol==="https:"\?"wss:":"ws:"/);
+  assert.match(body, /\+"\/sync\/"/);
+  assert.ok(!body.includes('mirror.test'));
   assert.match(body, /window\.__rku=\[r\]\.concat\(l\)/);
   assert.ok(body.indexOf('/sync/') < body.indexOf('</head>'));
 });
@@ -275,8 +280,7 @@ test('reports upstream health without guessing', async () => {
 });
 
 test('injects once, before the document head closes', () => {
-  const url = new URL('https://mirror.test/index.html');
-  const out = injectRelay('<html><head></head></html>', url, '/sync/');
+  const out = injectRelay('<html><head></head></html>', '/sync/');
   assert.equal(out.match(/<script>/g).length, 1);
   assert.ok(out.startsWith('<html><head><script>'));
   assert.ok(out.endsWith('</script></head></html>'));

@@ -166,11 +166,16 @@ function relayDisabled(value) {
  * try that one first, keeping the shipped relays behind it so a blocked or
  * broken upstream cannot strand the app. Without a relay — on Vercel, for
  * example — the HTML goes out byte for byte as upstream sent it.
+ *
+ * The URL is built in the page, from `location`, not here. A host-rewriting
+ * proxy in front of the Worker gives it a request URL that is not the address
+ * the browser typed; baking that in would send the page to a private host, or
+ * to `ws://` from an `https://` document. The page knows where it is.
  */
-export function injectRelay(html, url, relayPath) {
-  const relay = `${url.protocol === 'https:' ? 'wss:' : 'ws:'}//${url.host}${relayPath}`;
+export function injectRelay(html, relayPath) {
   const script =
-    `<script>(function(){try{var r=${JSON.stringify(relay)};` +
+    `<script>(function(){try{` +
+    `var r=(location.protocol==="https:"?"wss:":"ws:")+"//"+location.host+${JSON.stringify(relayPath)};` +
     `var l=Array.isArray(window.__rku)?window.__rku.filter(function(u){return u!==r}):[];` +
     `window.__rku=[r].concat(l)}catch(e){}})();</script>`;
 
@@ -200,7 +205,7 @@ async function toClient(response, upstream, url, relayPath, request) {
   if (isHtml && relayPath) {
     // Small enough to hold in memory; the app's HTML is a few kilobytes.
     const html = await response.text();
-    return new Response(injectRelay(html, url, relayPath), {
+    return new Response(injectRelay(html, relayPath), {
       status: 200,
       statusText: response.statusText,
       headers,
