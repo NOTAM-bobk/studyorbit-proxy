@@ -19,13 +19,16 @@ const ALLOWED = new Set(ALLOWED_METHODS.split(', '));
 
 // What a static bucket can legitimately answer. Visitor identity (cookies,
 // authorization, origin, referer) is deliberately not forwarded: the bucket is
-// public and none of it is ours to hand over.
+// public and none of it is ours to hand over. `Range` is not forwarded either:
+// S3 stores these files gzip-encoded, and the runtime decodes the *compressed*
+// prefix before this code sees it, so a partial response would be the wrong
+// bytes with a header claiming otherwise. A mirror answers in full instead,
+// and drops `Accept-Ranges` so nothing tries.
 const REQUEST_HEADERS = [
   'accept',
   'accept-language',
   'if-modified-since',
   'if-none-match',
-  'range',
 ];
 
 // Hop-by-hop headers, plus the ones that describe bytes we no longer have. A
@@ -36,23 +39,16 @@ const REQUEST_HEADERS = [
 const RESPONSE_HEADERS_DROP = [
   'connection',
   'keep-alive',
-  'proxy-authenticate',
-  'proxy-authorization',
-  'te',
-  'trailer',
   'transfer-encoding',
   'upgrade',
   'content-encoding',
   'content-length',
+  'accept-ranges',
   'set-cookie',
   'server',
-  'x-amz-delete-marker',
-  'x-amz-expiration',
   'x-amz-id-2',
   'x-amz-request-id',
-  'x-amz-restore',
   'x-amz-server-side-encryption',
-  'x-amz-version-id',
 ];
 
 // Types that carry a document or text and should say so. A browser sniffs
@@ -60,7 +56,7 @@ const RESPONSE_HEADERS_DROP = [
 const TEXTUAL =
   /^(?:text\/[^;]+|application\/(?:javascript|json|xml)|image\/svg\+xml)$/i;
 
-export function baseUrl(upstream = DEFAULT_UPSTREAM) {
+function baseUrl(upstream = DEFAULT_UPSTREAM) {
   const root = new URL(upstream);
   if (!root.pathname.endsWith('/')) root.pathname += '/';
   root.search = '';
@@ -146,24 +142,12 @@ function page(title, detail) {
   main { max-width: 34rem; padding: 2rem }
   h1 { font-size: 1.15rem; font-weight: 600; margin: 0 0 .6rem; color: #9ee2b8 }
   p { margin: 0; color: #a9b8ae }
-  code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: #d6e5da }
 </style>
 <main>
   <h1>${escapeHtml(title)}</h1>
   <p>${detail}</p>
 </main>
 `;
-}
-
-function textResponse(body, status = 200, extra = {}) {
-  return new Response(body, {
-    status,
-    headers: {
-      'content-type': 'text/plain; charset=utf-8',
-      'cache-control': 'no-store',
-      ...extra,
-    },
-  });
 }
 
 function wantsHtml(request) {
@@ -309,7 +293,14 @@ export async function handle(request, env = {}, options = {}) {
   if (url.pathname === '/__orbit') return health(env, options);
 
   if (!ALLOWED.has(request.method)) {
-    return textResponse('Method not allowed\n', 405, { allow: ALLOWED_METHODS });
+    return new Response('Method not allowed\n', {
+      status: 405,
+      headers: {
+        'content-type': 'text/plain; charset=utf-8',
+        'cache-control': 'no-store',
+        allow: ALLOWED_METHODS,
+      },
+    });
   }
   if (request.method === 'OPTIONS') {
     return new Response(null, {

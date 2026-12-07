@@ -10,10 +10,13 @@
 // pipes the two sockets together. Wisp is a binary stream, so no frame is
 // interpreted here. `/wisp` is an alias, for the app's "Custom server" field.
 //
-// Only this site may use it: the page's own origin, or a sibling host on the
-// same registrable domain. Without that check the endpoint is an open tunnel
-// for any site on the internet. ALLOW_ORIGIN (comma separated, or `*`) exists
-// for local development against a different port.
+// Only this page may use it. A WebSocket handshake always carries an Origin
+// from a browser, and the page is served from this origin, so exactly that
+// origin is accepted. A handshake with no Origin is refused: without it the
+// endpoint is a bandwidth relay for any script that can reach the host, and a
+// shared host suffix (`*.workers.dev`, `*.pages.dev`, `*.vercel.app`) would
+// otherwise make every tenant a sibling. ALLOW_ORIGIN (comma separated, or
+// `*`) exists for local development against a different port.
 
 const DEFAULT_UPSTREAM = 'https://anura.pro/';
 
@@ -56,38 +59,27 @@ function pipe(server, upstream) {
   upstream.addEventListener('error', () => shut(server, 1011, 'upstream socket error'));
 }
 
-// Registrable domain, approximately: two labels, three for a two-part suffix
-// such as co.uk. Both hosts of one site share it.
-function siteDomain(host) {
-  const parts = String(host || '')
-    .toLowerCase()
-    .replace(/\.$/, '')
-    .split('.');
-  if (parts.length <= 2) return parts.join('.');
-  const sld = parts[parts.length - 2] || '';
-  const three =
-    /^(?:co|com|net|org|gov|edu|ac|or|ne|go|gob|nic|mil|ltd|plc|sch|nom|info|biz)$/.test(sld);
-  return parts.slice(three ? -3 : -2).join('.');
-}
-
-function originAllowed(request, url, env) {
+export function originAllowed(request, url, env = {}) {
   const origin = request.headers.get('Origin');
-  if (!origin) return true;
+  if (!origin) return false;
   if (origin === url.origin) return true;
-
-  let host = null;
-  try {
-    host = new URL(origin).hostname;
-  } catch {
-    // A malformed Origin is not this site.
-  }
-  if (host && siteDomain(host) === siteDomain(url.hostname)) return true;
 
   const allowed = (env.ALLOW_ORIGIN || '')
     .split(',')
     .map((value) => value.trim())
     .filter(Boolean);
   return allowed.includes('*') || allowed.includes(origin);
+}
+
+// The paths that reach the relay. One owner for this rule: the Worker routes
+// with it and `wisp` strips the same prefixes, so a new path cannot be added
+// in one place and forgotten in the other.
+const RELAY_PREFIXES = ['/sync', '/wisp'];
+
+export function isRelayPath(pathname) {
+  return RELAY_PREFIXES.some(
+    (prefix) => pathname === prefix || pathname.startsWith(prefix + '/'),
+  );
 }
 
 export async function wisp(request, env = {}) {
