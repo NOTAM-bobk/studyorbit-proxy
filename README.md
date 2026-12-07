@@ -6,23 +6,27 @@ The **StudyOrbit** link, served from your own domain.
 `<foreignObject>` it holds an HTML document with a full-viewport iframe pointed
 at `./index.html`. That HTML is a StudyLeaf-branded shell around a bundled
 browser — a service worker proxy with its own engines, a relay socket, and a
-settings panel behind the worksheet title. The whole thing is five files plus
-a few engine bundles sitting in a public S3 bucket.
+settings panel behind the worksheet title. Eighteen files are involved: two
+documents, three bundle assets, ten scripts and three WebAssembly modules in a
+public S3 bucket.
 
-This repository puts the same thing on a hostname you control. Every path is
-fetched from the bucket and returned from here, so the app's own relative URLs
-(`./assets/...`, `/m/...`, `/sync/`) keep pointing at the same deployment. It
-also answers **`/sync/` with a Wisp relay of its own**, because the app asks
-for one there — and on a filtered network the relays it shipped with are
-exactly what cannot be reached.
+This repository puts the same thing on a hostname you control. Every app path
+is fetched from the bucket and returned from here, so the app's own relative
+URLs (`./assets/...`, `/m/...`, `/sync/`) keep pointing at the same deployment.
+The only paths answered by this code rather than the bucket are **`/sync/`**
+(the relay, because the app asks for one there) and **`/__orbit`** (health).
+On a filtered network, the relays the page shipped with are exactly what cannot
+be reached — that is what `/sync/` is for.
 
 Nothing from the app is copied into this repository. The proxy forwards bytes.
 
 ```
 you ──▶ https://study.example.com/
          │
-         ├─ /index.html, /assets/*, /m/*, *.js, *.wasm ──▶ Cloudflare ──▶ s3.amazonaws.com/studyorbit/*
+         ├─ /index.html, /assets/*, *.js, *.wasm         ──▶ Cloudflare ──▶ s3.amazonaws.com/studyorbit/*
          │                                                (headers only; body untouched)
+         ├─ /m/*                                          handled in the page by the app's
+         │                                                own service worker, not by this proxy
          ├─ /sync/  (WebSocket)                          ──▶ Cloudflare ──▶ a public Wisp relay
          └─ /__orbit                                     health of the mirror
 ```
@@ -158,7 +162,9 @@ requests that ask for `text/html`.
   bucket, the mirror follows it — check `/__orbit`.
 - **The app's service worker takes over the whole origin.** It is registered
   with scope `/` and routes `/m/...`. Put this on its own hostname, not in a
-  subdirectory of a site with other content.
+  subdirectory of a site with other content. `/m/...` is only live once that
+  worker is installed: before then those requests fall through to the bucket
+  and get its 403, exactly as the original does on its first load.
 - **A mirror is a new origin.** Cookies, `localStorage` and logins from the
   real StudyLeaf site do not come with it, and nothing is forwarded to S3.
 - **The app's own API hosts and analytics are third-party** (`rook.best`,

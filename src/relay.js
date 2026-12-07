@@ -72,14 +72,26 @@ export function originAllowed(request, url, env = {}) {
 }
 
 // The paths that reach the relay. One owner for this rule: the Worker routes
-// with it and `wisp` strips the same prefixes, so a new path cannot be added
-// in one place and forgotten in the other.
+// with it and `wisp` takes the rest of the path from the same match, so a new
+// prefix cannot be added in one place and forgotten in the other.
 const RELAY_PREFIXES = ['/sync', '/wisp'];
 
-export function isRelayPath(pathname) {
-  return RELAY_PREFIXES.some(
-    (prefix) => pathname === prefix || pathname.startsWith(prefix + '/'),
+function relayPrefix(pathname) {
+  return (
+    RELAY_PREFIXES.find(
+      (prefix) => pathname === prefix || pathname.startsWith(prefix + '/'),
+    ) || ''
   );
+}
+
+export function isRelayPath(pathname) {
+  return relayPrefix(pathname) !== '';
+}
+
+/** `/sync/wi/session` -> `wi/session`, which is the path the relay dials. */
+export function relayTargetPath(pathname) {
+  const prefix = relayPrefix(pathname);
+  return prefix ? pathname.slice(prefix.length).replace(/^\/+/, '') : '';
 }
 
 export async function wisp(request, env = {}) {
@@ -114,9 +126,7 @@ export async function wisp(request, env = {}) {
 
   // `/sync`, `/sync/` and `/wisp` reach the relay root; anything after the
   // prefix reaches that path upstream.
-  const rest = url.pathname
-    .replace(/^\/(?:sync|wisp)(?=\/|$)/, '')
-    .replace(/^\/+/, '');
+  const rest = relayTargetPath(url.pathname);
   const base = target.pathname.replace(/\/+$/, '') + '/';
   target.pathname = rest ? base + rest : base;
 

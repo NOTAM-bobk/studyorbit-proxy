@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isRelayPath, originAllowed } from '../src/relay.js';
+import { isRelayPath, originAllowed, relayTargetPath } from '../src/relay.js';
 
 const url = new URL('https://study.example.com/sync/');
 const request = (origin) =>
@@ -38,4 +38,14 @@ test('routes exactly the relay prefixes', () => {
   for (const path of ['/', '/syncopate', '/wispy', '/syncx', '/wispz']) {
     assert.equal(isRelayPath(path), false, path);
   }
+});
+
+test('strips the relay prefix without inventing a path', () => {
+  assert.equal(relayTargetPath('/sync'), '');
+  assert.equal(relayTargetPath('/sync/'), '');
+  assert.equal(relayTargetPath('/sync/wi/session'), 'wi/session');
+  assert.equal(relayTargetPath('/wisp/'), '');
+  assert.equal(relayTargetPath('/wisp/wi/'), 'wi/');
+  assert.equal(relayTargetPath('/syncopate'), '');
+  assert.equal(relayTargetPath('/'), '');
 });
