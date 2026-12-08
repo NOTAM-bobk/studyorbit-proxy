@@ -14,11 +14,14 @@ This repository puts the same thing on a hostname you control. Every app path
 is fetched from the bucket and returned from here, so the app's own relative
 URLs (`./assets/...`, `/m/...`, `/sync/`) keep pointing at the same deployment.
 The only paths answered by this code rather than the bucket are **`/sync/`**
-(the relay, because the app asks for one there) and **`/__orbit`** (health).
+(the relay, because the app asks for one there), **`/__icon`** (the shortcut
+and tab icons, which the app otherwise asks Google for) and **`/__orbit`**
+(health).
 On a filtered network, the relays the page shipped with are exactly what cannot
 be reached — that is what `/sync/` is for.
 
-Nothing from the app is copied into this repository. The proxy forwards bytes.
+Nothing from the app is copied into this repository. The proxy forwards bytes,
+with two deliberate edits described under [What it changes](#what-it-changes-and-what-it-does-not).
 
 ```
 you ──▶ https://study.example.com/
@@ -28,6 +31,7 @@ you ──▶ https://study.example.com/
          ├─ /m/*                                          handled in the page by the app's
          │                                                own service worker, not by this proxy
          ├─ /sync/  (WebSocket)                          ──▶ Cloudflare ──▶ a public Wisp relay
+         ├─ /__icon?domain=…                              ──▶ Cloudflare ──▶ google.com/s2/favicons
          └─ /__orbit                                     health of the mirror
 ```
 
@@ -129,10 +133,24 @@ from that bucket would be issued to the wrong origin), S3's request IDs, and
 origin. `x-robots-tag: noindex` is added, and `robots.txt` disallows the whole
 mirror.
 
-Added to the HTML, and only when this deployment serves a relay: one `<script>`
-that puts `wss://<this host>/sync/` at the front of `window.__rku`, keeping the
-shipped relays behind it as fallbacks. Set `INJECT_RELAY=off` to keep the HTML
-byte-for-byte upstream's.
+**The page's own ads are removed.** The upstream HTML carries a third-party ad
+loader and an inline pop-under that opens an ad on the first click of each day
+(`window.open` from a click listener). Both are stripped on the way out, along
+with any script that opens a window from a click handler. Everything else in
+the document, including the analytics tag, is left alone.
+
+**The app's favicons are served from here.** The app asks Google for the icon
+on every shortcut tile and in every tab. On a network that blocks Google the
+app still works but those icons come up blank, so `/__icon` repeats the query
+against Google from this origin, and the one request URL in the app's bundle is
+pointed at it when the bundle is served. A favicon that cannot be fetched is
+answered with a transparent pixel, not a broken image.
+
+Added to the HTML when this deployment serves a relay (the document is already
+being rewritten to drop the ads): one `<script>` that puts
+`wss://<this host>/sync/` at the front of `window.__rku`, keeping the shipped
+relays behind it as fallbacks. Set `INJECT_RELAY=off` to keep the relay list
+untouched.
 
 A navigation to a path the app does not have is answered with `index.html`
 (marked `x-orbit-fallback`) instead of the bucket's XML error. A missing script
@@ -169,7 +187,8 @@ requests that ask for `text/html`.
   real StudyLeaf site do not come with it, and nothing is forwarded to S3.
 - **The app's own API hosts and analytics are third-party** (`rook.best`,
   `scholarloom.org`, Google). They are untouched and are contacted directly by
-  the browser. Ads and pop-unders from the upstream page are left alone too.
+  the browser. The page's ad loader and pop-under are the one exception: they
+  are removed, and the favicon query is answered from here.
 - **No WebSocket relay on Vercel.** Middleware cannot upgrade a connection.
 - **The Cloudflare path is the verified one.** It has been run against the real
   bucket in local `workerd`, including the relay, and bundled with

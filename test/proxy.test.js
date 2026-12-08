@@ -279,6 +279,67 @@ test('reports upstream health without guessing', async () => {
   assert.equal((await down.json()).ok, false);
 });
 
+test('strips the pop-under and the ad loader from the page', async () => {
+  stub(
+    () =>
+      new Response(
+        '<html><head><script>var keep=1</script>' +
+          '<script async src="https://abscloud.org/1/x.js"></script>' +
+          '<script>(function(){function h(){window.open("https://ad.example/1","_blank")}' +
+          'document.addEventListener("click",h,true)})();</script>' +
+          '<script type="module" src="./assets/app.js"></script></head><body></body></html>',
+        { headers: { 'content-type': 'text/html' } },
+      ),
+  );
+
+  const body = await (await handle(mirror('/'), {}, { relayPath: '/sync/' })).text();
+
+  assert.ok(!body.includes('abscloud.org'));
+  assert.ok(!body.includes('ad.example'));
+  assert.match(body, /var keep=1/);
+  assert.match(body, /assets\/app\.js/);
+  // The relay line is still added to the cleaned document.
+  assert.match(body, /location\.host/);
+});
+
+test('serves the app’s favicons from this origin', async () => {
+  stub(() => new Response('png-bytes', { headers: { 'content-type': 'image/png' } }));
+
+  const response = await handle(mirror('/__icon?domain=youtube.com&sz=64'), {}, {});
+
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('content-type'), 'image/png');
+  assert.equal(
+    calls[0].url,
+    'https://www.google.com/s2/favicons?domain=youtube.com&sz=64',
+  );
+  assert.match(response.headers.get('cache-control'), /max-age=86400/);
+});
+
+test('a favicon that cannot be fetched is invisible, not broken', async () => {
+  stub(() => new Response('nope', { status: 500 }));
+
+  const response = await handle(mirror('/__icon?domain=down.test'), {}, {});
+
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('content-type'), 'image/gif');
+  assert.ok((await response.arrayBuffer()).byteLength > 0);
+});
+
+test('points the app’s favicon requests at this origin', async () => {
+  stub(
+    () =>
+      new Response('const u="https://www.google.com/s2/favicons?domain=x&sz=64";', {
+        headers: { 'content-type': 'text/javascript' },
+      }),
+  );
+
+  const body = await (await handle(mirror('/assets/app.js'), {}, {})).text();
+
+  assert.equal(body, 'const u="/__icon?domain=x&sz=64";');
+  assert.ok(!body.includes('google.com'));
+});
+
 test('injects once, before the document head closes', () => {
   const out = injectRelay('<html><head></head></html>', '/sync/');
   assert.equal(out.match(/<script>/g).length, 1);
