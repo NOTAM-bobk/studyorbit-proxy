@@ -21,7 +21,7 @@ On a filtered network, the relays the page shipped with are exactly what cannot
 be reached — that is what `/sync/` is for.
 
 Nothing from the app is copied into this repository. The proxy forwards bytes,
-with two deliberate edits described under [What it changes](#what-it-changes-and-what-it-does-not).
+with the deliberate edits described under [What it changes](#what-it-changes-and-what-it-does-not).
 
 ```
 you ──▶ https://study.example.com/
@@ -148,6 +148,17 @@ existed keeps a whole Google URL in `localStorage`, so the page also rewrites
 those stored icons on load. A favicon that cannot be fetched is answered with
 a transparent pixel, not a broken image.
 
+The bucket serves the app's chunks with a one-year `immutable` cache, so a
+browser that loaded the page once would keep an old copy of a bundle this
+mirror rewrites. The chunk URLs the page asks for therefore carry a version
+(`?v=2`), which makes fresh bytes a new URL instead of a cache hit; bump
+`BUILD` in `src/proxy.js` after changing anything served from `/assets/`.
+
+The app's service worker caches the document it serves, so it would keep
+handing a returning visitor the page from before the rewrite. The mirror adds
+one line to that worker: when it next activates, it drops its caches. Changing
+the worker's bytes is what makes the browser install it.
+
 Added to the HTML when this deployment serves a relay (the document is already
 being rewritten to drop the ads): one `<script>` that puts
 `wss://<this host>/sync/` at the front of `window.__rku`, keeping the shipped
@@ -170,6 +181,7 @@ requests that ask for `text/html`.
   "latencyMs": 41,
   "relay": "/sync/",
   "injectRelay": true,
+  "build": "2",
   "checkedAt": "2026-12-07T23:40:00.000Z"
 }
 ```
@@ -178,8 +190,8 @@ requests that ask for `text/html`.
 
 - **Not my app, not affiliated.** The page, the engines and the relay protocol
   belong to whoever publishes the bucket. This repository only moves their
-  bytes and adds one line of configuration. If they change or remove the
-  bucket, the mirror follows it — check `/__orbit`.
+  bytes and adds configuration. If they change or remove the bucket, the
+  mirror follows it — check `/__orbit`.
 - **The app's service worker takes over the whole origin.** It is registered
   with scope `/` and routes `/m/...`. Put this on its own hostname, not in a
   subdirectory of a site with other content. `/m/...` is only live once that
