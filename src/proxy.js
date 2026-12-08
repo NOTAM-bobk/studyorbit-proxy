@@ -179,12 +179,12 @@ function isAdScript(tag) {
   return /window\.open\s*\(/.test(tag) && /addEventListener\s*\(\s*["']click["']/.test(tag);
 }
 
-/** The page as this origin should send it: no ads, and a relay if we have one. */
+/** The page as this origin should send it: no ads, and our one script. */
 export function rewriteHtml(html, relayPath) {
   const clean = html.replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, (tag) =>
     isAdScript(tag) ? '' : tag,
   );
-  return relayPath ? injectRelay(clean, relayPath) : clean;
+  return injectRelay(clean, relayPath);
 }
 
 // The app asks Google for its favicons -- the shortcut tiles and the site icon
@@ -225,7 +225,8 @@ async function icon(url) {
 }
 
 /**
- * Point the app's first relay at this deployment.
+ * Point the app's first relay at this deployment, and fix bookmarks saved
+ * against Google before this mirror existed.
  *
  * The page ships with two public relays in `window.__rku`. A Worker deployment
  * also serves a relay of its own (`options.relayPath`) and tells the page to
@@ -237,13 +238,27 @@ async function icon(url) {
  * proxy in front of the Worker gives it a request URL that is not the address
  * the browser typed; baking that in would send the page to a private host, or
  * to `ws://` from an `https://` document. The page knows where it is.
+ *
+ * The bookmark migration is here for the same reason the bundle rewrite in
+ * `toClient` exists: a tile saved before the mirror existed holds the whole
+ * `google.com/s2/favicons` URL in localStorage, and the image is built from
+ * that stored string, not from the bundle.
  */
 export function injectRelay(html, relayPath) {
-  const script =
-    `<script>(function(){try{` +
-    `var r=(location.protocol==="https:"?"wss:":"ws:")+"//"+location.host+${JSON.stringify(relayPath)};` +
-    `var l=Array.isArray(window.__rku)?window.__rku.filter(function(u){return u!==r}):[];` +
-    `window.__rku=[r].concat(l)}catch(e){}})();</script>`;
+  const migrate =
+    `["rk_bookmarks","rk_bm2"].forEach(function(k){try{` +
+    `var v=localStorage.getItem(k);` +
+    `if(v&&v.indexOf(${JSON.stringify(ICON_UPSTREAM)})>-1)` +
+    `localStorage.setItem(k,v.split(${JSON.stringify(ICON_UPSTREAM)}).join(${JSON.stringify(ICON_PATH)}))` +
+    `}catch(e){}});`;
+
+  const relay = relayPath
+    ? `var r=(location.protocol==="https:"?"wss:":"ws:")+"//"+location.host+${JSON.stringify(relayPath)};` +
+      `var l=Array.isArray(window.__rku)?window.__rku.filter(function(u){return u!==r}):[];` +
+      `window.__rku=[r].concat(l);`
+    : '';
+
+  const script = `<script>(function(){try{${migrate}${relay}}catch(e){}})();</script>`;
 
   const head = html.search(/<\/head\s*>/i);
   if (head === -1) return html + script;
