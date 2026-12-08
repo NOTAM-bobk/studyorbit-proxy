@@ -7,10 +7,11 @@
 // the document is served from here, they all come back here.
 //
 // The upstream below is a StudyLeaf-themed wrapper and the browser app it
-// frames, sitting in a public S3 bucket. This file never contains that app
-// and rewrites nothing inside it, with one documented exception: `injectRelay`
-// adds a single line of configuration so the app knows about the relay this
-// deployment also serves.
+// frames, sitting in a public S3 bucket. This file never contains that app.
+// It makes three documented edits on the way through: the page's pop-under and
+// ad loader are removed (`isAdScript`), one line of configuration is added so
+// the app knows about the relay this deployment serves (`injectRelay`), and
+// the app's favicon URL is pointed at `/__icon` (`toClient`).
 
 export const DEFAULT_UPSTREAM = 'https://s3.amazonaws.com/studyorbit/';
 
@@ -158,6 +159,71 @@ function relayDisabled(value) {
   return value === 'off' || value === '0' || value === 'false' || value === 'no';
 }
 
+// The page is monetised: an inline script that opens an ad on the first click
+// of the day (`window.open` from a capture-phase click listener) and a
+// third-party loader. Neither is the app the visitor asked for, and the first
+// one hijacks a click anywhere on the page. The HTML is already rewritten for
+// the relay line, so they are removed there. Matching is structural as well as
+// by host: an ad network that rotates its domain still loses the pop-under.
+const AD_SCRIPT_HOSTS = new Set(['abscloud.org']);
+
+function isAdScript(tag) {
+  const src = tag.match(/\bsrc\s*=\s*["']([^"']+)["']/i);
+  if (src) {
+    try {
+      return AD_SCRIPT_HOSTS.has(new URL(src[1]).hostname);
+    } catch {
+      return false;
+    }
+  }
+  return /window\.open\s*\(/.test(tag) && /addEventListener\s*\(\s*["']click["']/.test(tag);
+}
+
+/** The page as this origin should send it: no ads, and a relay if we have one. */
+export function rewriteHtml(html, relayPath) {
+  const clean = html.replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, (tag) =>
+    isAdScript(tag) ? '' : tag,
+  );
+  return relayPath ? injectRelay(clean, relayPath) : clean;
+}
+
+// The app asks Google for its favicons -- the shortcut tiles and the site icon
+// in every tab. A network that blocks Google therefore loses exactly those
+// icons while the app itself keeps working. `/__icon` answers the same query
+// from here, and the app's one request URL is pointed at it when its bundle is
+// served (see `toClient`).
+const ICON_UPSTREAM = 'https://www.google.com/s2/favicons';
+const ICON_PATH = '/__icon';
+
+// A 1x1 transparent GIF: a favicon that cannot be fetched is better invisible
+// than a broken-image glyph in the tab.
+const BLANK_ICON = Uint8Array.from(
+  atob('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'),
+  (char) => char.charCodeAt(0),
+);
+
+async function icon(url) {
+  try {
+    const response = await fetch(`${ICON_UPSTREAM}${url.search}`, {
+      headers: { accept: 'image/*' },
+    });
+    if (!response.ok) throw new Error(String(response.status));
+    return new Response(response.body, {
+      status: 200,
+      headers: {
+        'content-type': response.headers.get('content-type') || 'image/png',
+        'cache-control': 'public, max-age=86400, stale-while-revalidate=604800',
+        'x-robots-tag': 'noindex, nofollow',
+      },
+    });
+  } catch {
+    return new Response(BLANK_ICON, {
+      status: 200,
+      headers: { 'content-type': 'image/gif', 'cache-control': 'public, max-age=300' },
+    });
+  }
+}
+
 /**
  * Point the app's first relay at this deployment.
  *
@@ -165,7 +231,7 @@ function relayDisabled(value) {
  * also serves a relay of its own (`options.relayPath`) and tells the page to
  * try that one first, keeping the shipped relays behind it so a blocked or
  * broken upstream cannot strand the app. Without a relay — on Vercel, for
- * example — the HTML goes out byte for byte as upstream sent it.
+ * example — the document is still cleaned of ads, but no line is added.
  *
  * The URL is built in the page, from `location`, not here. A host-rewriting
  * proxy in front of the Worker gives it a request URL that is not the address
@@ -198,14 +264,28 @@ async function toClient(response, upstream, url, relayPath, request) {
   // A mirror should not be indexed as if it were the site it copies.
   headers.set('x-robots-tag', 'noindex, nofollow');
 
-  const isHtml =
-    request.method === 'GET' &&
-    response.status === 200 &&
-    /^text\/html\b/i.test(type || '');
-  if (isHtml && relayPath) {
+  const readable = request.method === 'GET' && response.status === 200;
+
+  const isHtml = readable && /^text\/html\b/i.test(type || '');
+  if (isHtml) {
     // Small enough to hold in memory; the app's HTML is a few kilobytes.
     const html = await response.text();
-    return new Response(injectRelay(html, relayPath), {
+    return new Response(rewriteHtml(html, relayPath), {
+      status: 200,
+      statusText: response.statusText,
+      headers,
+    });
+  }
+
+  // Only the app's own bundles are searched, not the engine scripts or a
+  // proxied page's JavaScript: this is a string swap on the address of the
+  // favicon service, not a rewrite of the app.
+  const isScript =
+    readable && url.pathname.startsWith('/assets/') && /^(?:text|application)\/javascript\b/i.test(type || '');
+  if (isScript) {
+    const code = await response.text();
+    const patched = code.includes(ICON_UPSTREAM) ? code.split(ICON_UPSTREAM).join(ICON_PATH) : code;
+    return new Response(patched, {
       status: 200,
       statusText: response.statusText,
       headers,
@@ -296,6 +376,7 @@ export async function handle(request, env = {}, options = {}) {
   const url = new URL(request.url);
 
   if (url.pathname === '/__orbit') return health(env, options);
+  if (url.pathname === ICON_PATH) return icon(url);
 
   if (!ALLOWED.has(request.method)) {
     return new Response('Method not allowed\n', {
