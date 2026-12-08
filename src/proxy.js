@@ -8,10 +8,12 @@
 //
 // The upstream below is a StudyLeaf-themed wrapper and the browser app it
 // frames, sitting in a public S3 bucket. This file never contains that app.
-// It makes three documented edits on the way through: the page's pop-under and
+// It makes four documented edits on the way through: the page's pop-under and
 // ad loader are removed (`isAdScript`), one line of configuration is added so
-// the app knows about the relay this deployment serves (`injectRelay`), and
-// the app's favicon URL is pointed at `/__icon` (`toClient`).
+// the app knows about the relay this deployment serves (`injectRelay`), the
+// app's favicon URL is pointed at `/__icon` (`toClient`), and the app's chunk
+// URLs are versioned so a browser's year-long cache does not hide the first
+// three (`versionHtml`, `versionChunks`).
 
 export const DEFAULT_UPSTREAM = 'https://s3.amazonaws.com/studyorbit/';
 
@@ -184,7 +186,7 @@ export function rewriteHtml(html, relayPath) {
   const clean = html.replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, (tag) =>
     isAdScript(tag) ? '' : tag,
   );
-  return injectRelay(clean, relayPath);
+  return injectRelay(versionHtml(clean), relayPath);
 }
 
 // The app asks Google for its favicons -- the shortcut tiles and the site icon
@@ -201,6 +203,29 @@ const BLANK_ICON = Uint8Array.from(
   atob('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'),
   (char) => char.charCodeAt(0),
 );
+
+// The app's own chunks are served from the bucket with `max-age=31536000,
+// immutable`, so a browser that loaded the page once keeps that copy for a
+// year -- including the one this mirror rewrites. Every chunk URL the page
+// asks for carries this version, which makes the fixed bytes a new URL
+// instead of a cache hit. Bump it whenever a served asset changes.
+const BUILD = '2';
+const CHUNK = '[\\w-]+-[0-9a-f]{6,}\\.js';
+
+/** Point the page's script tag at a fresh copy. */
+function versionHtml(html) {
+  return html.replace(
+    new RegExp(`(src|href)="\\./assets/(${CHUNK})"`, 'g'),
+    `$1="./assets/$2?v=${BUILD}"`,
+  );
+}
+
+/** Point the chunks one bundle imports at the same fresh copy. */
+function versionChunks(code) {
+  return code
+    .replace(new RegExp(`(["'\`])\\./(${CHUNK})`, 'g'), `$1./$2?v=${BUILD}`)
+    .replace(new RegExp(`(["'\`])assets/(${CHUNK})`, 'g'), `$1assets/$2?v=${BUILD}`);
+}
 
 async function icon(url) {
   try {
@@ -242,7 +267,9 @@ async function icon(url) {
  * The bookmark migration is here for the same reason the bundle rewrite in
  * `toClient` exists: a tile saved before the mirror existed holds the whole
  * `google.com/s2/favicons` URL in localStorage, and the image is built from
- * that stored string, not from the bundle.
+ * that stored string, not from the bundle. (In practice the app stores only a
+ * name and a URL and builds the icon itself, so the bundle carries this; the
+ * migration covers a store that was written with whole URLs.)
  */
 export function injectRelay(html, relayPath) {
   const migrate =
@@ -299,7 +326,9 @@ async function toClient(response, upstream, url, relayPath, request) {
     readable && url.pathname.startsWith('/assets/') && /^(?:text|application)\/javascript\b/i.test(type || '');
   if (isScript) {
     const code = await response.text();
-    const patched = code.includes(ICON_UPSTREAM) ? code.split(ICON_UPSTREAM).join(ICON_PATH) : code;
+    const patched = versionChunks(
+      code.includes(ICON_UPSTREAM) ? code.split(ICON_UPSTREAM).join(ICON_PATH) : code,
+    );
     return new Response(patched, {
       status: 200,
       statusText: response.statusText,
@@ -367,6 +396,7 @@ async function health(env, options) {
     latencyMs: Date.now() - started,
     relay: relayPath,
     injectRelay: Boolean(relayPath) && !relayDisabled(env.INJECT_RELAY),
+    build: BUILD,
     checkedAt: new Date().toISOString(),
     ...(error ? { error } : {}),
   };
