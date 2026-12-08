@@ -143,8 +143,10 @@ the document, including the analytics tag, is left alone.
 on every shortcut tile and in every tab. On a network that blocks Google the
 app still works but those icons come up blank, so `/__icon` repeats the query
 against Google from this origin, and the one request URL in the app's bundle is
-pointed at it when the bundle is served. A favicon that cannot be fetched is
-answered with a transparent pixel, not a broken image.
+pointed at it when the bundle is served. A shortcut saved before this mirror
+existed keeps a whole Google URL in `localStorage`, so the page also rewrites
+those stored icons on load. A favicon that cannot be fetched is answered with
+a transparent pixel, not a broken image.
 
 Added to the HTML when this deployment serves a relay (the document is already
 being rewritten to drop the ads): one `<script>` that puts

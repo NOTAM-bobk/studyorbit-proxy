@@ -247,17 +247,18 @@ test('points the page at the relay this deployment serves', async () => {
   assert.ok(body.indexOf('/sync/') < body.indexOf('</head>'));
 });
 
-test('leaves the page alone when there is no relay or it is switched off', async () => {
+test('adds no relay to the page when there is none or it is switched off', async () => {
   const html = '<html><head><title>t</title></head><body></body></html>';
   stub(() => new Response(html, { headers: { 'content-type': 'text/html' } }));
 
   const plain = await (await handle(mirror('/index.html'), {}, {})).text();
-  assert.equal(plain, html);
+  assert.match(plain, /<title>t<\/title>/);
+  assert.ok(!plain.includes('__rku'));
 
   const off = await (
     await handle(mirror('/index.html'), { INJECT_RELAY: 'off' }, { relayPath: '/sync/' })
   ).text();
-  assert.equal(off, html);
+  assert.equal(off, plain);
 });
 
 test('reports upstream health without guessing', async () => {
@@ -345,4 +346,38 @@ test('injects once, before the document head closes', () => {
   assert.equal(out.match(/<script>/g).length, 1);
   assert.ok(out.startsWith('<html><head><script>'));
   assert.ok(out.endsWith('</script></head></html>'));
+});
+
+test('moves bookmark icons saved against Google onto this origin', async () => {
+  stub(
+    () =>
+      new Response('<html><head></head><body></body></html>', {
+        headers: { 'content-type': 'text/html' },
+      }),
+  );
+
+  const body = await (await handle(mirror('/'), {}, {})).text();
+
+  // The app stores whole URLs in localStorage, so the bundle rewrite alone
+  // would leave an existing bookmark pointing at Google.
+  assert.match(body, /rk_bookmarks/);
+  assert.match(body, /rk_bm2/);
+  assert.match(body, /www\.google\.com\/s2\/favicons/);
+  assert.match(body, /"\/__icon"/);
+});
+
+test('removes the ad scripts even with no relay configured', async () => {
+  stub(
+    () =>
+      new Response(
+        '<html><head><script src="https://abscloud.org/x.js"></script></head><body></body></html>',
+        { headers: { 'content-type': 'text/html' } },
+      ),
+  );
+
+  const body = await (await handle(mirror('/'), {}, {})).text();
+
+  assert.ok(!body.includes('abscloud.org'));
+  assert.match(body, /rk_bookmarks/);
+  assert.ok(!body.includes('__rku'));
 });
