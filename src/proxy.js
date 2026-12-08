@@ -8,12 +8,13 @@
 //
 // The upstream below is a StudyLeaf-themed wrapper and the browser app it
 // frames, sitting in a public S3 bucket. This file never contains that app.
-// It makes four documented edits on the way through: the page's pop-under and
+// It makes five documented edits on the way through: the page's pop-under and
 // ad loader are removed (`isAdScript`), one line of configuration is added so
 // the app knows about the relay this deployment serves (`injectRelay`), the
-// app's favicon URL is pointed at `/__icon` (`toClient`), and the app's chunk
-// URLs are versioned so a browser's year-long cache does not hide the first
-// three (`versionHtml`, `versionChunks`).
+// app's favicon URL is pointed at `/__icon` (`toClient`), the app's chunk URLs
+// are versioned so a browser's year-long cache does not hide the first three
+// (`versionHtml`, `versionChunks`), and the app's service worker drops the
+// caches it filled before any of that (`CACHE_PURGE`).
 
 export const DEFAULT_UPSTREAM = 'https://s3.amazonaws.com/studyorbit/';
 
@@ -227,6 +228,20 @@ function versionChunks(code) {
     .replace(new RegExp(`(["'\`])assets/(${CHUNK})`, 'g'), `$1assets/$2?v=${BUILD}`);
 }
 
+// The app registers a service worker at scope `/`, and that worker answers
+// navigations for the document -- from its own cache, which was filled before
+// this mirror rewrote anything. A returning visitor would therefore keep
+// asking for the old chunks however fresh the mirror's bytes are. Appending an
+// activate listener to the worker it fetches clears those caches once, the
+// next time the worker updates (which our changed bytes trigger).
+const CACHE_PURGE =
+  ';self.addEventListener("activate",function(e){e.waitUntil(caches.keys().then(function(k){' +
+  'return Promise.all(k.map(function(n){return caches.delete(n)}))}).catch(function(){}))});';
+
+function isServiceWorker(code) {
+  return /self\.addEventListener\(\s*["']install["']/.test(code) && /\bimportScripts\s*\(/.test(code);
+}
+
 async function icon(url) {
   try {
     const response = await fetch(`${ICON_UPSTREAM}${url.search}`, {
@@ -319,17 +334,19 @@ async function toClient(response, upstream, url, relayPath, request) {
     });
   }
 
-  // Only the app's own bundles are searched, not the engine scripts or a
-  // proxied page's JavaScript: this is a string swap on the address of the
-  // favicon service, not a rewrite of the app.
-  const isScript =
-    readable && url.pathname.startsWith('/assets/') && /^(?:text|application)\/javascript\b/i.test(type || '');
+  // Only JavaScript is read; everything else is passed through as bytes.
+  // The favicon swap is a string substitution on the address of the icon
+  // service, made for the app's own bundles; the chunk versioning keeps a
+  // browser's year-long cache from serving a copy from before that swap.
+  const isScript = readable && /^(?:text|application)\/javascript\b/i.test(type || '');
   if (isScript) {
-    const code = await response.text();
-    const patched = versionChunks(
-      code.includes(ICON_UPSTREAM) ? code.split(ICON_UPSTREAM).join(ICON_PATH) : code,
-    );
-    return new Response(patched, {
+    let code = await response.text();
+    if (code.includes(ICON_UPSTREAM)) code = code.split(ICON_UPSTREAM).join(ICON_PATH);
+    if (url.pathname.startsWith('/assets/')) code = versionChunks(code);
+    if (isServiceWorker(code) && !code.includes('__orbitPurge')) {
+      code += CACHE_PURGE.replace('self.addEventListener', '/* __orbitPurge */self.addEventListener');
+    }
+    return new Response(code, {
       status: 200,
       statusText: response.statusText,
       headers,
