@@ -341,6 +341,49 @@ test('points the app’s favicon requests at this origin', async () => {
   assert.ok(!body.includes('google.com'));
 });
 
+test('gives the app’s chunks a new URL so a cached copy is not reused', async () => {
+  stub(
+    (url) =>
+      new Response(
+        url.endsWith('.js')
+          ? 'import(`./BllPNuQ4-4c8f91.js`)'
+          : '<html><head><script type="module" src="./assets/BjNmFlLG-4c8f91.js"></script></head><body></body></html>',
+        {
+          headers: {
+            'content-type': url.endsWith('.js') ? 'text/javascript' : 'text/html',
+          },
+        },
+      ),
+  );
+
+  const boot = await (await handle(mirror('/assets/BjNmFlLG-4c8f91.js'), {}, {})).text();
+  assert.equal(boot, 'import(`./BllPNuQ4-4c8f91.js?v=2`)');
+
+  const html = await (await handle(mirror('/'), {}, {})).text();
+  assert.match(html, /src="\.\/assets\/BjNmFlLG-4c8f91\.js\?v=2"/);
+});
+
+test('has the app’s service worker drop the caches it filled before the rewrite', async () => {
+  stub(
+    () =>
+      new Response(
+        'importScripts("7325ab3155.js");\nself.addEventListener("install", () => self.skipWaiting());',
+        { headers: { 'content-type': 'text/javascript' } },
+      ),
+  );
+
+  const body = await (await handle(mirror('/76aab2ef72.js'), {}, {})).text();
+
+  assert.match(body, /importScripts\("7325ab3155\.js"\)/);
+  assert.match(body, /__orbitPurge/);
+  assert.match(body, /caches\.delete/);
+
+  // A bundle is not a worker and must not be given one.
+  stub(() => new Response('const a=1;', { headers: { 'content-type': 'text/javascript' } }));
+  const bundle = await (await handle(mirror('/assets/a.js'), {}, {})).text();
+  assert.ok(!bundle.includes('__orbitPurge'));
+});
+
 test('injects once, before the document head closes', () => {
   const out = injectRelay('<html><head></head></html>', '/sync/');
   assert.equal(out.match(/<script>/g).length, 1);
