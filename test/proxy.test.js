@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   DEFAULT_UPSTREAM,
   handle,
+  httpsRedirect,
   injectRelay,
   rewriteLocation,
   upstreamFor,
@@ -407,6 +408,53 @@ test('moves bookmark icons saved against Google onto this origin', async () => {
   assert.match(body, /rk_bm2/);
   assert.match(body, /www\.google\.com\/s2\/favicons/);
   assert.match(body, /"\/__icon"/);
+});
+
+test('moves a plain-http visitor to https, where the engine can start', async () => {
+  // A browser registers a service worker only on a secure origin. Over http
+  // the app's shell loads and its engine never does, so this address is not a
+  // working copy of the page -- it is answered before anything is fetched.
+  const response = await handle(
+    new Request('http://mirror.test/grade/3?x=1', { headers: { accept: 'text/html' } }),
+    {},
+    { relayPath: '/sync/' },
+  );
+
+  assert.equal(response.status, 308);
+  assert.equal(response.headers.get('location'), 'https://mirror.test/grade/3?x=1');
+  assert.equal(calls.length, 0);
+
+  assert.equal(httpsRedirect(new URL('https://mirror.test/'), {}), null);
+});
+
+test('leaves a local preview on http and can be switched off', () => {
+  const local = ['http://localhost:3001/', 'http://127.0.0.1:8787/', 'http://192.168.1.5:8787/', 'http://box.local/'];
+  for (const href of local) {
+    assert.equal(httpsRedirect(new URL(href), {}), null, href);
+  }
+
+  const forced = httpsRedirect(new URL('http://mirror.test/'), { FORCE_HTTPS: 'off' });
+  assert.equal(forced, null);
+});
+
+test('tells a visitor when the browser cannot run the app at all', async () => {
+  stub(
+    () =>
+      new Response('<html><head></head><body></body></html>', {
+        headers: { 'content-type': 'text/html' },
+      }),
+  );
+
+  const body = await (await handle(mirror('/'), {}, { relayPath: '/sync/' })).text();
+
+  // Private windows and in-app browsers have no service worker; the app would
+  // show an empty frame with no reason. The page waits for the app's own
+  // registration and then says what to do instead.
+  assert.match(body, /__orbitNotice/);
+  assert.match(body, /isSecureContext/);
+  assert.match(body, /serviceWorker"in navigator/);
+  assert.match(body, /serviceWorker\.getRegistration\(\)/);
+  assert.match(body, /normal browser tab/);
 });
 
 test('removes the ad scripts even with no relay configured', async () => {

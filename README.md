@@ -103,6 +103,7 @@ Everything has a default, so an empty deployment still works.
 | `UPSTREAM` | `https://s3.amazonaws.com/studyorbit/` | Worker var / Vercel env | Directory to mirror. Must end in `/`. |
 | `WISP_UPSTREAM` | `https://anura.pro/` | Worker var | Relay endpoint `/sync` and `/wisp` forward to. |
 | `INJECT_RELAY` | `on` | Worker var | `off` leaves the page's own relay list untouched. |
+| `FORCE_HTTPS` | `on` | Worker var | `off` serves plain HTTP instead of redirecting it. |
 | `ALLOW_ORIGIN` | *(unset)* | Worker var | Extra origins allowed to use the relay (each must still send `Origin`), comma separated or `*`. For local development. |
 
 The relay only accepts **this exact origin**, matching the `Origin` a browser
@@ -157,7 +158,22 @@ mirror rewrites. The chunk URLs the page asks for therefore carry a version
 The app's service worker caches the document it serves, so it would keep
 handing a returning visitor the page from before the rewrite. The mirror adds
 one line to that worker: when it next activates, it drops its caches. Changing
-the worker's bytes is what makes the browser install it.
+the worker's bytes is what makes the browser install it; the line carries
+`BUILD` so bumping it also refreshes that line.
+
+**Plain `http://` is answered with a redirect to `https://`.** The app is a
+service-worker proxy browser, and a browser registers a worker only on a secure
+origin. Over `http://` the page therefore loads its shell and nothing inside it
+works — which looks like a broken page rather than a wrong address. A desktop
+that saved the `https://` link never sees it; a phone that follows a typed host
+name or a link without a scheme can. The Worker answers the redirect itself
+(`308`, local and private hosts excepted), so it works whether or not the zone
+has "Always Use HTTPS" switched on.
+
+**A page that cannot run the app says so.** In a private window or an app's
+built-in browser there is no service worker, and the app is that worker: its
+one frame stays empty. The injected script checks for it and adds one line at
+the bottom of the page with the address to open in a normal tab.
 
 Added to the HTML when this deployment serves a relay (the document is already
 being rewritten to drop the ads): one `<script>` that puts
