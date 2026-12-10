@@ -5,9 +5,9 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
 
-    // Before the relay branch: a plain-http handshake has to move to https
-    // too, or the app would be told to open a socket it cannot use.
-    const upgrade = httpsRedirect(url, env);
+    // Before the relay branch: a plain-http request for the relay has to move
+    // to https too, or the page would be told to use a socket it cannot open.
+    const upgrade = httpsRedirect(request, env);
     if (upgrade) return upgrade;
 
     if (isRelayPath(url.pathname)) {

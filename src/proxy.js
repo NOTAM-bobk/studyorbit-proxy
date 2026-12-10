@@ -176,12 +176,18 @@ const LOCAL_HOST =
  * follows a typed host name or a link without a scheme can land on `http://`,
  * and there the app looks broken rather than unreachable. The redirect is
  * answered here, by the Worker, so it does not depend on an "Always Use HTTPS"
- * setting in one zone. `FORCE_HTTPS=off` turns it off.
+ * setting in one zone. `FORCE_HTTPS=off` turns it off, and a front end that
+ * terminates TLS and says so in `x-forwarded-proto` is believed: a redirect in
+ * front of that front end would loop.
  */
-export function httpsRedirect(url, env = {}) {
+export function httpsRedirect(request, env = {}) {
+  const url = new URL(request.url);
   if (url.protocol !== 'http:') return null;
   if (switchedOff(env.FORCE_HTTPS)) return null;
   if (LOCAL_HOST.test(url.hostname)) return null;
+  if ((request.headers.get('x-forwarded-proto') || '').toLowerCase() === 'https') {
+    return null;
+  }
 
   const target = new URL(url.href);
   target.protocol = 'https:';
@@ -335,25 +341,48 @@ export function injectRelay(html, relayPath) {
   // The app's engine is its service worker. Where one cannot be registered (a
   // private window, an app's built-in browser, an insecure page) the page still
   // draws its shell and then every tab stays empty, with no reason shown. The
-  // app registers that worker as it boots, so its presence is the test: after a
-  // few seconds with no registration, say what to do instead.
-  const notice =
-    `var w=function(){` +
-    `if(document.getElementById("__orbitNotice"))return;` +
-    `var b=document.createElement("div");` +
-    `b.id="__orbitNotice";b.setAttribute("role","alert");` +
-    `b.style.cssText="position:fixed;left:0;right:0;bottom:0;z-index:2147483647;padding:12px 16px;"+` +
-    `"background:#1b2320;color:#e7efe9;border-top:1px solid #33433a;"+` +
-    `"font:14px/1.45 ui-sans-serif,system-ui,-apple-system,'Segoe UI',sans-serif";` +
-    `b.textContent="This app needs a normal browser tab. Open https://"+location.host+location.pathname+` +
-    `" in Chrome, Safari or Firefox. A private window or an app's built-in browser cannot run it.";` +
-    `if(document.body)document.body.appendChild(b)};` +
-    `var c=function(){` +
-    `if(!window.isSecureContext||!("serviceWorker"in navigator)){w();return}` +
-    `setTimeout(function(){try{` +
-    `navigator.serviceWorker.getRegistration().then(function(r){if(!r)w()}).catch(w)` +
-    `}catch(e){w()}},8000)};` +
-    `if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",c);else c();`;
+  // app registers that worker as it boots, so its presence is the test -- but a
+  // slow connection can take seconds to register, so absence is checked more
+  // than once, and the line is removed again the moment a worker appears.
+  const notice = `
+var showNotice=function(){
+  if(document.getElementById("__orbitNotice"))return;
+  var b=document.createElement("div");
+  b.id="__orbitNotice";
+  b.setAttribute("role","alert");
+  b.style.cssText="position:fixed;left:0;right:0;bottom:0;z-index:2147483647;padding:12px 16px;"+
+    "background:#1b2320;color:#e7efe9;border-top:1px solid #33433a;"+
+    "font:14px/1.45 ui-sans-serif,system-ui,-apple-system,'Segoe UI',sans-serif";
+  b.textContent="This app needs a normal browser tab. Open https://"+location.host+location.pathname+
+    " in Chrome, Safari or Firefox. A private window or an app's built-in browser cannot run it.";
+  if(document.body)document.body.appendChild(b);
+};
+var hideNotice=function(){
+  var b=document.getElementById("__orbitNotice");
+  if(b&&b.parentNode)b.parentNode.removeChild(b);
+};
+var checkEngine=function(left){
+  if(!window.isSecureContext||!("serviceWorker"in navigator)){showNotice();return}
+  navigator.serviceWorker.getRegistration().then(function(r){
+    if(r){hideNotice();return}
+    if(left>1){setTimeout(function(){checkEngine(left-1)},4000);return}
+    showNotice();
+    setTimeout(function(){
+      navigator.serviceWorker.getRegistration().then(function(late){if(late)hideNotice()}).catch(function(){});
+    },8000);
+  }).catch(function(){
+    if(left>1){setTimeout(function(){checkEngine(left-1)},4000);return}
+    showNotice();
+  });
+};
+var startCheck=function(){
+  try{
+    if("serviceWorker"in navigator)addEventListener("controllerchange",hideNotice);
+    checkEngine(7);
+  }catch(e){}
+};
+if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",startCheck);else startCheck();
+`;
 
   const script = `<script>(function(){try{${migrate}${relay}}catch(e){}${notice}})();</script>`;
 
@@ -466,6 +495,7 @@ async function health(env, options) {
     latencyMs: Date.now() - started,
     relay: relayPath,
     injectRelay: Boolean(relayPath) && !switchedOff(env.INJECT_RELAY),
+    forceHttps: !switchedOff(env.FORCE_HTTPS),
     build: BUILD,
     checkedAt: new Date().toISOString(),
     ...(error ? { error } : {}),
@@ -490,7 +520,7 @@ async function health(env, options) {
 export async function handle(request, env = {}, options = {}) {
   const url = new URL(request.url);
 
-  const upgrade = httpsRedirect(url, env);
+  const upgrade = httpsRedirect(request, env);
   if (upgrade) return upgrade;
 
   if (url.pathname === '/__orbit') return health(env, options);
