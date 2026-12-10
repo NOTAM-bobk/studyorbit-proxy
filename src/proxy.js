@@ -158,8 +158,40 @@ function wantsHtml(request) {
   return (request.headers.get('accept') || '').toLowerCase().includes('text/html');
 }
 
-function relayDisabled(value) {
+function switchedOff(value) {
   return value === 'off' || value === '0' || value === 'false' || value === 'no';
+}
+
+// Loopback and private names are where this is developed and previewed; the
+// redirect below must not send a LAN preview to an https port that is not there.
+const LOCAL_HOST =
+  /^(?:localhost|0\.0\.0\.0|127(?:\.\d{1,3}){3}|\[::1\]|10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}|.+\.local)$/i;
+
+/**
+ * The page is a service-worker proxy browser: no worker, no engine, and a
+ * browser only registers a worker on a secure origin. Over `http://` the page
+ * therefore loads its shell and nothing inside it ever works.
+ *
+ * A desktop that saved the `https://` address never sees that. A phone that
+ * follows a typed host name or a link without a scheme can land on `http://`,
+ * and there the app looks broken rather than unreachable. The redirect is
+ * answered here, by the Worker, so it does not depend on an "Always Use HTTPS"
+ * setting in one zone. `FORCE_HTTPS=off` turns it off.
+ */
+export function httpsRedirect(url, env = {}) {
+  if (url.protocol !== 'http:') return null;
+  if (switchedOff(env.FORCE_HTTPS)) return null;
+  if (LOCAL_HOST.test(url.hostname)) return null;
+
+  const target = new URL(url.href);
+  target.protocol = 'https:';
+  return new Response(null, {
+    status: 308,
+    headers: {
+      location: target.href,
+      'cache-control': 'public, max-age=3600',
+    },
+  });
 }
 
 // The page is monetised: an inline script that opens an ad on the first click
@@ -235,7 +267,7 @@ function versionChunks(code) {
 // activate listener to the worker it fetches clears those caches once, the
 // next time the worker updates (which our changed bytes trigger).
 const CACHE_PURGE =
-  ';self.addEventListener("activate",function(e){e.waitUntil(caches.keys().then(function(k){' +
+  `;/* __orbitPurge v${BUILD} */self.addEventListener("activate",function(e){e.waitUntil(caches.keys().then(function(k){` +
   'return Promise.all(k.map(function(n){return caches.delete(n)}))}).catch(function(){}))});';
 
 function isServiceWorker(code) {
@@ -300,7 +332,30 @@ export function injectRelay(html, relayPath) {
       `window.__rku=[r].concat(l);`
     : '';
 
-  const script = `<script>(function(){try{${migrate}${relay}}catch(e){}})();</script>`;
+  // The app's engine is its service worker. Where one cannot be registered (a
+  // private window, an app's built-in browser, an insecure page) the page still
+  // draws its shell and then every tab stays empty, with no reason shown. The
+  // app registers that worker as it boots, so its presence is the test: after a
+  // few seconds with no registration, say what to do instead.
+  const notice =
+    `var w=function(){` +
+    `if(document.getElementById("__orbitNotice"))return;` +
+    `var b=document.createElement("div");` +
+    `b.id="__orbitNotice";b.setAttribute("role","alert");` +
+    `b.style.cssText="position:fixed;left:0;right:0;bottom:0;z-index:2147483647;padding:12px 16px;"+` +
+    `"background:#1b2320;color:#e7efe9;border-top:1px solid #33433a;"+` +
+    `"font:14px/1.45 ui-sans-serif,system-ui,-apple-system,'Segoe UI',sans-serif";` +
+    `b.textContent="This app needs a normal browser tab. Open https://"+location.host+location.pathname+` +
+    `" in Chrome, Safari or Firefox. A private window or an app's built-in browser cannot run it.";` +
+    `if(document.body)document.body.appendChild(b)};` +
+    `var c=function(){` +
+    `if(!window.isSecureContext||!("serviceWorker"in navigator)){w();return}` +
+    `setTimeout(function(){try{` +
+    `navigator.serviceWorker.getRegistration().then(function(r){if(!r)w()}).catch(w)` +
+    `}catch(e){w()}},8000)};` +
+    `if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",c);else c();`;
+
+  const script = `<script>(function(){try{${migrate}${relay}}catch(e){}${notice}})();</script>`;
 
   const head = html.search(/<\/head\s*>/i);
   if (head === -1) return html + script;
@@ -343,9 +398,7 @@ async function toClient(response, upstream, url, relayPath, request) {
     let code = await response.text();
     if (code.includes(ICON_UPSTREAM)) code = code.split(ICON_UPSTREAM).join(ICON_PATH);
     if (url.pathname.startsWith('/assets/')) code = versionChunks(code);
-    if (isServiceWorker(code) && !code.includes('__orbitPurge')) {
-      code += CACHE_PURGE.replace('self.addEventListener', '/* __orbitPurge */self.addEventListener');
-    }
+    if (isServiceWorker(code) && !code.includes('__orbitPurge')) code += CACHE_PURGE;
     return new Response(code, {
       status: 200,
       statusText: response.statusText,
@@ -412,7 +465,7 @@ async function health(env, options) {
     upstreamStatus: status,
     latencyMs: Date.now() - started,
     relay: relayPath,
-    injectRelay: Boolean(relayPath) && !relayDisabled(env.INJECT_RELAY),
+    injectRelay: Boolean(relayPath) && !switchedOff(env.INJECT_RELAY),
     build: BUILD,
     checkedAt: new Date().toISOString(),
     ...(error ? { error } : {}),
@@ -437,6 +490,9 @@ async function health(env, options) {
 export async function handle(request, env = {}, options = {}) {
   const url = new URL(request.url);
 
+  const upgrade = httpsRedirect(url, env);
+  if (upgrade) return upgrade;
+
   if (url.pathname === '/__orbit') return health(env, options);
   if (url.pathname === ICON_PATH) return icon(url);
 
@@ -459,7 +515,7 @@ export async function handle(request, env = {}, options = {}) {
 
   const upstream = env.UPSTREAM || DEFAULT_UPSTREAM;
   const relayPath =
-    options.relayPath && !relayDisabled(env.INJECT_RELAY) ? options.relayPath : null;
+    options.relayPath && !switchedOff(env.INJECT_RELAY) ? options.relayPath : null;
 
   const target = upstreamFor(url.pathname, url.search, upstream);
   if (!target) {
