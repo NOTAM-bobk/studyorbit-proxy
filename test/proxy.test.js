@@ -272,6 +272,7 @@ test('reports upstream health without guessing', async () => {
   assert.equal(body.upstreamStatus, 200);
   assert.equal(body.relay, '/sync/');
   assert.equal(body.injectRelay, true);
+  assert.equal(body.forceHttps, true);
 
   globalThis.fetch = async () => {
     throw new Error('getaddrinfo ENOTFOUND');
@@ -424,16 +425,25 @@ test('moves a plain-http visitor to https, where the engine can start', async ()
   assert.equal(response.headers.get('location'), 'https://mirror.test/grade/3?x=1');
   assert.equal(calls.length, 0);
 
-  assert.equal(httpsRedirect(new URL('https://mirror.test/'), {}), null);
+  assert.equal(httpsRedirect(new Request('https://mirror.test/'), {}), null);
+  // A front end that terminates TLS and says so is believed: redirecting in
+  // front of it would loop.
+  assert.equal(
+    httpsRedirect(
+      new Request('http://mirror.test/', { headers: { 'x-forwarded-proto': 'https' } }),
+      {},
+    ),
+    null,
+  );
 });
 
 test('leaves a local preview on http and can be switched off', () => {
   const local = ['http://localhost:3001/', 'http://127.0.0.1:8787/', 'http://192.168.1.5:8787/', 'http://box.local/'];
   for (const href of local) {
-    assert.equal(httpsRedirect(new URL(href), {}), null, href);
+    assert.equal(httpsRedirect(new Request(href), {}), null, href);
   }
 
-  const forced = httpsRedirect(new URL('http://mirror.test/'), { FORCE_HTTPS: 'off' });
+  const forced = httpsRedirect(new Request('http://mirror.test/'), { FORCE_HTTPS: 'off' });
   assert.equal(forced, null);
 });
 
@@ -449,11 +459,14 @@ test('tells a visitor when the browser cannot run the app at all', async () => {
 
   // Private windows and in-app browsers have no service worker; the app would
   // show an empty frame with no reason. The page waits for the app's own
-  // registration and then says what to do instead.
+  // registration, retries on a slow connection, and removes the line again if
+  // the worker turns up late.
   assert.match(body, /__orbitNotice/);
   assert.match(body, /isSecureContext/);
   assert.match(body, /serviceWorker"in navigator/);
   assert.match(body, /serviceWorker\.getRegistration\(\)/);
+  assert.match(body, /hideNotice/);
+  assert.match(body, /controllerchange/);
   assert.match(body, /normal browser tab/);
 });
 

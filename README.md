@@ -172,8 +172,10 @@ has "Always Use HTTPS" switched on.
 
 **A page that cannot run the app says so.** In a private window or an app's
 built-in browser there is no service worker, and the app is that worker: its
-one frame stays empty. The injected script checks for it and adds one line at
-the bottom of the page with the address to open in a normal tab.
+one frame stays empty. The injected script waits for the app's own registration
+(twice, at a few seconds apart, so a slow phone is not blamed), adds one line
+at the bottom of the page with the address to open in a normal tab, and removes
+that line again if the worker turns up late.
 
 Added to the HTML when this deployment serves a relay (the document is already
 being rewritten to drop the ads): one `<script>` that puts
@@ -197,6 +199,7 @@ requests that ask for `text/html`.
   "latencyMs": 41,
   "relay": "/sync/",
   "injectRelay": true,
+  "forceHttps": true,
   "build": "2",
   "checkedAt": "2026-12-07T23:40:00.000Z"
 }
